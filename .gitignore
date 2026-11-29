@@ -24,6 +24,7 @@ backend/.env
 # OS/editor
 .DS_Store
 Thumbs.db
+.vscode/
 
 rabbitmq/.env
 

@@ -1,5 +1,9 @@
 # Pedidos360 - DSY1107 EV2
 
+> La implementación Kafka del bloque EV3 (tópicos, perfiles, consumidores, métricas y límites de entrega) está documentada en [docs/EV3-KAFKA.md](docs/EV3-KAFKA.md). Kafka permanece desactivado por defecto en el backend para mantener compatibilidad con EV2.
+>
+> Evidencias consolidadas R1-R9: [docs/EV3-EVIDENCIAS.md](docs/EV3-EVIDENCIAS.md).
+
 ## 1. Objetivo
 
 Pedidos360 amplía la aplicación cloud-native con integración asíncrona mediante RabbitMQ. El backend Spring Boot persiste solicitudes en PostgreSQL y publica eventos de creación y decisión. Los servicios de notificaciones y documentos procesan esos eventos de forma independiente.

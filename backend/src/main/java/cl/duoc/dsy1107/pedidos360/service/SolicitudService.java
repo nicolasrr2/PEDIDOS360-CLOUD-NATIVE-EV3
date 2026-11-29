@@ -9,7 +9,9 @@ import cl.duoc.dsy1107.pedidos360.exception.AccesoSolicitudException;
 import cl.duoc.dsy1107.pedidos360.exception.ReglaNegocioException;
 import cl.duoc.dsy1107.pedidos360.exception.SolicitudNoEncontradaException;
 import cl.duoc.dsy1107.pedidos360.messaging.producer.SolicitudEventPublisher;
+import cl.duoc.dsy1107.pedidos360.messaging.event.SolicitudKafkaEvent;
 import cl.duoc.dsy1107.pedidos360.repository.SolicitudRepository;
+import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.security.core.Authentication;
 import org.springframework.lang.NonNull;
 import org.springframework.stereotype.Service;
@@ -23,13 +25,16 @@ public class SolicitudService {
 
     private final SolicitudRepository repository;
     private final SolicitudEventPublisher eventPublisher;
+    private final ApplicationEventPublisher applicationEventPublisher;
 
     public SolicitudService(
             SolicitudRepository repository,
-            SolicitudEventPublisher eventPublisher) {
+            SolicitudEventPublisher eventPublisher,
+            ApplicationEventPublisher applicationEventPublisher) {
 
         this.repository = repository;
         this.eventPublisher = eventPublisher;
+        this.applicationEventPublisher = applicationEventPublisher;
     }
 
     public SolicitudResponse crear(
@@ -48,6 +53,12 @@ public class SolicitudService {
         Solicitud guardada = repository.save(solicitud);
 
         eventPublisher.publicarCreada(guardada);
+        applicationEventPublisher.publishEvent(
+                SolicitudKafkaEvent.desde(
+                        guardada,
+                        SolicitudKafkaEvent.SOLICITUD_CREATED
+                )
+        );
 
         return SolicitudResponse.desde(guardada);
     }
@@ -153,9 +164,21 @@ public class SolicitudService {
 
         if (solicitud.getEstado() == EstadoSolicitud.APROBADA) {
             eventPublisher.publicarAprobada(solicitud);
+            applicationEventPublisher.publishEvent(
+                    SolicitudKafkaEvent.desde(
+                            solicitud,
+                            SolicitudKafkaEvent.SOLICITUD_APPROVED
+                    )
+            );
         }
         else {
             eventPublisher.publicarRechazada(solicitud);
+            applicationEventPublisher.publishEvent(
+                    SolicitudKafkaEvent.desde(
+                            solicitud,
+                            SolicitudKafkaEvent.SOLICITUD_REJECTED
+                    )
+            );
         }
 
         return SolicitudResponse.desde(solicitud);

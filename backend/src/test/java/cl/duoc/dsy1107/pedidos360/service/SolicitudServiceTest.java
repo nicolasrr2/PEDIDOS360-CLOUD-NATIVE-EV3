@@ -7,7 +7,9 @@ import cl.duoc.dsy1107.pedidos360.entity.Solicitud;
 import cl.duoc.dsy1107.pedidos360.exception.AccesoSolicitudException;
 import cl.duoc.dsy1107.pedidos360.exception.ReglaNegocioException;
 import cl.duoc.dsy1107.pedidos360.messaging.producer.SolicitudEventPublisher;
+import cl.duoc.dsy1107.pedidos360.messaging.event.SolicitudKafkaEvent;
 import cl.duoc.dsy1107.pedidos360.repository.SolicitudRepository;
+import org.springframework.context.ApplicationEventPublisher;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
@@ -32,6 +34,9 @@ class SolicitudServiceTest {
 
     @Mock
     private SolicitudEventPublisher eventPublisher;
+
+    @Mock
+    private ApplicationEventPublisher applicationEventPublisher;
 
     @InjectMocks
     private SolicitudService service;
@@ -89,6 +94,8 @@ class SolicitudServiceTest {
                 .publicarCreada(
                         any(Solicitud.class)
                 );
+        verify(applicationEventPublisher)
+                .publishEvent(any(SolicitudKafkaEvent.class));
     }
 
     @Test
@@ -161,6 +168,8 @@ class SolicitudServiceTest {
 
         verify(eventPublisher)
                 .publicarAprobada(solicitud);
+        verify(applicationEventPublisher)
+                .publishEvent(any(SolicitudKafkaEvent.class));
     }
 
     @Test
