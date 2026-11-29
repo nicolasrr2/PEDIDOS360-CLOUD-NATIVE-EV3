@@ -19,7 +19,23 @@
         acknowledge-mode: manual
         prefetch: 1
 
+  kafka:
+    bootstrap-servers: ${KAFKA_BOOTSTRAP_SERVERS:localhost:9092,localhost:9093,localhost:9094}
+    producer:
+      key-serializer: org.apache.kafka.common.serialization.StringSerializer
+      value-serializer: org.springframework.kafka.support.serializer.JsonSerializer
+      acks: all
+      retries: 5
+      properties:
+        enable.idempotence: true
+        max.in.flight.requests.per.connection: 5
+        delivery.timeout.ms: 120000
+        request.timeout.ms: 30000
+        spring.json.add.type.headers: false
+
 app:
+  kafka:
+    enabled: ${KAFKA_ENABLED:false}
   security:
     cognito:
       issuer: ${COGNITO_ISSUER:https://cognito-idp.us-east-1.amazonaws.com/local-placeholder}
@@ -35,6 +51,10 @@ management:
       show-details: never
 
 pedidos360:
+  kafka:
+    topics:
+      solicitudes-events: ${KAFKA_SOLICITUDES_EVENTS_TOPIC:pedidos360.solicitudes.events}
+    publish-timeout: ${KAFKA_PUBLISH_TIMEOUT:10s}
   messaging:
     exchanges:
       solicitudes: pedidos360.solicitudes.events

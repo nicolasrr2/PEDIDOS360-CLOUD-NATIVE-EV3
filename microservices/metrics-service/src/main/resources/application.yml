@@ -1,0 +1,58 @@
+spring:
+  application:
+    name: pedidos360-metrics
+  datasource:
+    url: ${METRICS_DATASOURCE_URL:jdbc:h2:file:./data/metrics;DB_CLOSE_ON_EXIT=FALSE}
+    driver-class-name: org.h2.Driver
+    username: ${METRICS_DB_USERNAME:sa}
+    password: ${METRICS_DB_PASSWORD:}
+  sql:
+    init:
+      mode: always
+  kafka:
+    bootstrap-servers: ${KAFKA_BOOTSTRAP_SERVERS:localhost:9092,localhost:9093,localhost:9094}
+    consumer:
+      group-id: ${KAFKA_CONSUMER_GROUP_ID:pedidos360-metrics}
+      auto-offset-reset: earliest
+      enable-auto-commit: false
+      key-deserializer: org.apache.kafka.common.serialization.StringDeserializer
+      value-deserializer: org.springframework.kafka.support.serializer.ErrorHandlingDeserializer
+      properties:
+        spring.deserializer.value.delegate.class: org.springframework.kafka.support.serializer.JsonDeserializer
+        spring.json.value.default.type: cl.duoc.dsy1107.pedidos360.metrics.dto.AnalyticsEvent
+        spring.json.use.type.headers: false
+        spring.json.trusted.packages: cl.duoc.dsy1107.pedidos360.metrics.dto
+    listener:
+      ack-mode: record
+    producer:
+      acks: all
+      retries: 5
+      properties:
+        enable.idempotence: true
+        max.in.flight.requests.per.connection: 5
+        delivery.timeout.ms: 120000
+        request.timeout.ms: 30000
+        spring.json.add.type.headers: false
+
+server:
+  port: ${SERVER_PORT:8085}
+
+app:
+  kafka:
+    enabled: ${KAFKA_ENABLED:false}
+
+pedidos360:
+  kafka:
+    topics:
+      solicitudes-analytics: ${KAFKA_SOLICITUDES_ANALYTICS_TOPIC:pedidos360.solicitudes.analytics}
+    retry:
+      max-retries: ${KAFKA_MAX_RETRIES:3}
+      initial-interval: ${KAFKA_RETRY_INITIAL_INTERVAL:250ms}
+      max-interval: ${KAFKA_RETRY_MAX_INTERVAL:2s}
+      multiplier: ${KAFKA_RETRY_MULTIPLIER:2.0}
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,info
