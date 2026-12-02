@@ -406,7 +406,7 @@ resource "aws_instance" "rabbitmq" {
   vpc_security_group_ids      = [aws_security_group.rabbitmq.id]
   iam_instance_profile        = "LabInstanceProfile"
 
-  user_data = <<-EOT
+  user_data = trimspace(<<-EOT
     #!/bin/bash
     set -euo pipefail
 
@@ -435,7 +435,7 @@ resource "aws_instance" "rabbitmq" {
     systemctl is-active docker
     usermod -a -G docker ec2-user
 
-    mkdir -p /tmp/rabbitmq
+    mkdir -p /etc/pedidos360/rabbitmq
     SECRET_JSON=$(aws secretsmanager get-secret-value --secret-id ${aws_secretsmanager_secret.rabbitmq_credentials.name} --query SecretString --output text)
     export RABBITMQ_USERNAME=$(printf '%s' "$SECRET_JSON" | python3 -c 'import sys, json; print(json.load(sys.stdin)["username"])')
     export RABBITMQ_PASSWORD=$(printf '%s' "$SECRET_JSON" | python3 -c 'import sys, json; print(json.load(sys.stdin)["password"])')
@@ -446,7 +446,7 @@ resource "aws_instance" "rabbitmq" {
     fi
     unset SECRET_JSON
 
-    cat > /tmp/rabbitmq/rabbitmq.conf <<EOF
+    cat > /etc/pedidos360/rabbitmq/rabbitmq.conf <<EOF
 listeners.tcp.default = 5672
 management.tcp.port = 15672
 loopback_users.guest = false
@@ -483,7 +483,7 @@ EOF
       -e RABBITMQ_DEFAULT_PASS="$RABBITMQ_PASSWORD" \
       -e RABBITMQ_ERLANG_COOKIE="$RABBITMQ_ERLANG_COOKIE" \
       -v rabbitmq_data_1:/var/lib/rabbitmq \
-      -v /tmp/rabbitmq/rabbitmq.conf:/etc/rabbitmq/rabbitmq.conf:ro \
+      -v /etc/pedidos360/rabbitmq/rabbitmq.conf:/etc/rabbitmq/rabbitmq.conf:ro \
       "$rabbitmq_image"
 
     docker run -d --name pedidos360-rabbitmq-2 --hostname rabbitmq-2 --restart unless-stopped \
@@ -493,7 +493,7 @@ EOF
       -e RABBITMQ_DEFAULT_PASS="$RABBITMQ_PASSWORD" \
       -e RABBITMQ_ERLANG_COOKIE="$RABBITMQ_ERLANG_COOKIE" \
       -v rabbitmq_data_2:/var/lib/rabbitmq \
-      -v /tmp/rabbitmq/rabbitmq.conf:/etc/rabbitmq/rabbitmq.conf:ro \
+      -v /etc/pedidos360/rabbitmq/rabbitmq.conf:/etc/rabbitmq/rabbitmq.conf:ro \
       "$rabbitmq_image"
 
     docker run -d --name pedidos360-rabbitmq-3 --hostname rabbitmq-3 --restart unless-stopped \
@@ -503,7 +503,7 @@ EOF
       -e RABBITMQ_DEFAULT_PASS="$RABBITMQ_PASSWORD" \
       -e RABBITMQ_ERLANG_COOKIE="$RABBITMQ_ERLANG_COOKIE" \
       -v rabbitmq_data_3:/var/lib/rabbitmq \
-      -v /tmp/rabbitmq/rabbitmq.conf:/etc/rabbitmq/rabbitmq.conf:ro \
+      -v /etc/pedidos360/rabbitmq/rabbitmq.conf:/etc/rabbitmq/rabbitmq.conf:ro \
       "$rabbitmq_image"
 
     for container in pedidos360-rabbitmq-1 pedidos360-rabbitmq-2 pedidos360-rabbitmq-3; do
@@ -540,8 +540,9 @@ EOF
     done
     printf '%s\n' "$cluster_status"
   EOT
+  )
 
-  user_data_replace_on_change = true
+  user_data_replace_on_change = false
   depends_on                  = [aws_secretsmanager_secret_version.rabbitmq_credentials]
 
   tags = {

@@ -5,7 +5,8 @@ Pedidos360 es una aplicación cloud-native para crear, consultar y resolver soli
 ## Estado de implementación
 
 - **Local:** backend y microservicios Java, frontend Angular, PostgreSQL, clúster RabbitMQ y plataforma Kafka EV3.
-- **AWS:** solo se crearon cuatro repositorios ECR y se publicaron las imágenes EV2. Cognito, RDS, API Gateway, ECS, ALB, RabbitMQ cloud y Amplify no están desplegados en la cuenta nueva. No afirmar que existe una aplicación cloud funcional.
+- **AWS:** despliegue base aplicado en la cuenta autorizada `370935937254`, región `us-east-1`: Cognito, API Gateway, ALB interno, ECS, RDS privado, RabbitMQ y Amplify están activos. La ruta web carga y Cognito Hosted UI abre; la prueba de negocio con usuarios reales y persistencia RDS aún está pendiente.
+- **Versión cloud:** los task definitions usan las cuatro imágenes ECR fijadas por digest, construidas desde `8370645abd3afd36ea0444c36275dc354b758e12`; no representan automáticamente el código EV3 local actual.
 - **Kafka cloud:** no se despliega. El productor del backend está desactivado por defecto (`KAFKA_ENABLED=false`).
 - No se ha implementado outbox ni transacción distribuida entre PostgreSQL, RabbitMQ y Kafka.
 
@@ -38,7 +39,7 @@ Rabbit Admin: API administrativa independiente de RabbitMQ
 Kafka Admin: API administrativa local de los brokers EV3
 ```
 
-La arquitectura cloud del diagrama es el diseño Terraform, no el estado desplegado actual. El flujo Kafka y sus garantías se describen en [README-EV3.md](README-EV3.md).
+La arquitectura cloud del diagrama corresponde a los recursos desplegados y verificados; las pruebas funcionales con usuarios Cognito siguen pendientes. El flujo Kafka y sus garantías se describen en [README-EV3.md](README-EV3.md) y permanece local.
 
 ## Tecnologías y componentes
 
@@ -159,7 +160,7 @@ npm ci
 npm start
 ```
 
-La SPA queda en `http://localhost:4200/`. Para incorporar Kafka, iniciar los servicios y consumers con el procedimiento de [README-EV3.md](README-EV3.md). No habilitar Kafka por defecto ni en el backend cloud.
+La SPA queda en `http://localhost:4200/`. El `frontend/public/config.json` versionado apunta al entorno Amplify/Cognito desplegado; para ejecución local, cambiar `REDIRECT_URI` a `http://localhost:4200/` y `API_URL` a `http://localhost:8080` (o al entorno que se vaya a probar). Los identificadores y dominios Cognito son públicos; nunca añadir un client secret. Para incorporar Kafka, iniciar los servicios y consumers con el procedimiento de [README-EV3.md](README-EV3.md). No habilitar Kafka por defecto ni en el backend cloud.
 
 ## Pruebas y estado de QA
 
@@ -227,102 +228,97 @@ Los consumers usan ACK manual, prefetch 1 y reintentos limitados; los errores ag
 
 Una prueba local controlada confirmó failover de líder de quorum queue: `rabbit@rabbitmq-2` fue reemplazado por `rabbit@rabbitmq-3`, y el mensaje de prueba siguió disponible; luego se restauró el tercer nodo y se eliminó la cola temporal. No acredita alta disponibilidad ante pérdida del host.
 
-**Evidencia histórica cloud:** el 2026-10-18, en el entorno EV2 anterior, se verificó una solicitud desde `PENDIENTE` hasta `APROBADA`: Notificaciones confirmó creación y aprobación con ACK, Documentos procesó la aprobación y confirmó ACK; al cierre las colas operativas y DLQ estaban vacías. Tres contenedores RabbitMQ 4.3.6 (Erlang 27.3.4.19) funcionaban en un único host EC2; esto no era alta disponibilidad ante pérdida del host. Cognito PKCE y roles/scopes se observaron en esa aplicación histórica. Esa topología no fue revalidada en la cuenta AWS nueva; allí RabbitMQ cloud no está desplegado.
+**Evidencia histórica EV2:** el 2026-10-18 se validó una solicitud cloud hasta `APROBADA`, con ACK de Notificaciones y Documentos. Esa evidencia pertenece a la cuenta anterior y no sustituye la validación funcional pendiente de la cuenta nueva. La instancia RabbitMQ nueva también aloja tres nodos en un solo host EC2; no ofrece alta disponibilidad ante pérdida del host.
 
-## Estado AWS y recuperación
+## Estado AWS y endpoints
 
-### Recursos verificados
+Validación de solo lectura y despliegue: 2026-12-02, cuenta `370935937254`, región `us-east-1`. Se aplicó el plan aislado revisado: **56 recursos creados, 0 modificados y 0 destruidos**. La cuenta y la región se confirmaron mediante STS.
 
-STS confirmó la cuenta autorizada y `us-east-1`. El 2026-12-02 se aplicó únicamente el plan aislado de cuatro repositorios ECR: 4 creados, 0 modificados y 0 eliminados. Las imágenes se publicaron con el HEAD `8370645abd3afd36ea0444c36275dc354b758e12` y `latest`.
+| Recurso | Estado verificado |
+|---|---|
+| Cognito | User Pool y cliente SPA público activos; Hosted UI abre con OAuth Authorization Code + PKCE; grupos `solicitantes` y `aprobadores`; Lambda de pre-token activa |
+| API Gateway | HTTP API operativo; rutas protegidas con JWT y scopes; `GET /solicitudes/mias` sin token devuelve **401** |
+| VPC Link / ALB | ALB interno; target del backend **healthy** en `/actuator/health` |
+| ECS | Cuatro servicios `ACTIVE`, una tarea `RUNNING` cada uno: backend, Notificaciones, Documentos y Rabbit Admin |
+| RDS PostgreSQL | `available`, cifrado, **no público**, single-AZ |
+| RabbitMQ | EC2 interna con tres nodos RabbitMQ 4.4.1 en clúster, sin particiones; AMQP permitido solo desde security groups ECS |
+| Amplify | Rama `main`, despliegue manual completado; build Angular servido por HTTPS |
+| Kafka EV3 | Solo local; no se desplegó Kafka, Kafka UI, Kafka Admin ni Analytics/Metrics en AWS |
 
-| ECR | Digest SHA-256 | Bytes |
-|---|---|---:|
-| `dsy1107-romo3219801-backend` | `61cd3e3331ffbf1b9ff5226555df826b981f60a50577862c987a5dae531a27f0` | 184,432,062 |
-| `dsy1107-romo3219801-notificaciones` | `bd1f7413fac15dd51a20967f601b4863724942403ae3eeca87ee1f697e5fe886` | 113,140,768 |
-| `dsy1107-romo3219801-documentos` | `b919938c036e14d13766068554d5d5fe71a6b4bacab59fd1615e08c1667fe78e` | 113,140,754 |
-| `dsy1107-romo3219801-rabbit-admin` | `873e078122c733e0bb77c76f2012c258a31c455404037da308990724a6161424` | 117,683,325 |
+URLs verificadas:
 
-Los tags SHA y `latest` comparten digest en cada repositorio. El estado Terraform actual es local, independiente y contiene solo esos cuatro ECR; no se copió state EV2. State y planes se excluyen de Git. Un clon limpio debe importar los repositorios existentes a su nuevo state local antes de planificar:
+- Frontend: <https://main.dtxusjagr41he.amplifyapp.com/>
+- API Gateway: <https://rg1s7zzjuc.execute-api.us-east-1.amazonaws.com>
+- Cognito Hosted UI: <https://dsy1107-romo3219801-us-east-1-jmqfzup0u.auth.us-east-1.amazoncognito.com>
+- `GET /solicitudes/mias` sin JWT: **401**; preflight CORS desde Amplify: **204** con el origen correcto.
+- `/` y `/config.json` de Amplify responden **200**. La configuración pública del cliente Cognito y API está en `frontend/public/config.json`; no contiene client secret.
+
+La instancia RabbitMQ falló inicialmente porque el script cloud-init comenzaba con espacios antes del shebang. También se detectó que montar su configuración desde `/tmp` impedía recuperar los contenedores tras un stop/start. Se corrigió el shebang, se trasladó la configuración a `/etc/pedidos360/rabbitmq/rabbitmq.conf` y se aplicaron únicamente dos actualizaciones in-place revisadas (0 altas y 0 destrucciones). El bootstrap SSM volvió a levantar el clúster usando los volúmenes existentes; `terraform fmt`, `validate` y el plan sin diferencias pasaron. No se abrió AMQP a Internet ni se eliminaron volúmenes.
+
+**Pendiente de validación real:** no se crearon usuarios ni se recibieron credenciales. Por ello no se ha probado HTTP 403 con usuario sin permisos, login con cuentas asignadas, creación/aprobación/rechazo cloud, mensajes/ACK de negocio RabbitMQ ni persistencia y consulta de filas RDS. El Hosted UI visible demuestra disponibilidad del login, no autenticación exitosa. El backend usa imágenes EV2 publicadas desde el commit `8370645abd3afd36ea0444c36275dc354b758e12`; no afirmar que AWS ejecuta el último código EV3 local. Kafka cloud está deshabilitado (`KAFKA_ENABLED=false`).
+
+### Imágenes ECR y estado Terraform
+
+Los cuatro repositorios ECR y task definitions coinciden por digest. Los tags del commit `8370645abd3afd36ea0444c36275dc354b758e12` y `latest` apuntan a:
+
+| ECR | Digest SHA-256 |
+|---|---|
+| `dsy1107-romo3219801-backend` | `61cd3e3331ffbf1b9ff5226555df826b981f60a50577862c987a5dae531a27f0` |
+| `dsy1107-romo3219801-notificaciones` | `bd1f7413fac15dd51a20967f601b4863724942403ae3eeca87ee1f697e5fe886` |
+| `dsy1107-romo3219801-documentos` | `b919938c036e14d13766068554d5d5fe71a6b4bacab59fd1615e08c1667fe78e` |
+| `dsy1107-romo3219801-rabbit-admin` | `873e078122c733e0bb77c76f2012c258a31c455404037da308990724a6161424` |
+
+El state vigente y su respaldo están fuera de Git, en almacenamiento privado; el state EV2 antiguo no se copió. Un clon limpio no contiene el state aplicado: restaurar el respaldo autorizado en `terraform/recovery-block008` antes de planificar. Si no se dispone de ese respaldo, detenerse y preparar importación revisada de los recursos existentes; un state vacío podría proponer duplicarlos. Mantener fuera de Git state, planes, tfvars privados, credenciales y ZIP de Lambda.
 
 ```powershell
 $account = aws sts get-caller-identity --query Account --output text
-if ($LASTEXITCODE -ne 0 -or $account -ne "370935937254") {
-    throw "Cuenta AWS incorrecta"
-}
+if ($LASTEXITCODE -ne 0 -or $account -ne "370935937254") { throw "Cuenta AWS incorrecta" }
 Set-Location terraform\recovery-block008
 terraform init -lockfile=readonly
-terraform import aws_ecr_repository.backend dsy1107-romo3219801-backend
-terraform import aws_ecr_repository.notificaciones dsy1107-romo3219801-notificaciones
-terraform import aws_ecr_repository.documentos dsy1107-romo3219801-documentos
-terraform import aws_ecr_repository.rabbit_admin dsy1107-romo3219801-rabbit-admin
-terraform plan
+terraform fmt -check -recursive
+terraform validate
+terraform plan -lock=true
 ```
 
-El plan integral posterior al bootstrap registró 56 altas, 0 cambios y 0 destrucciones; los cuatro ECR estaban `no-op`. Ese plan es una instantánea local; regenerarlo y revisarlo antes de cualquier autorización. No se ejecutó el apply integral. Las task definitions declaradas apuntan a ECR, pero ECS no fue creado y el pull/arranque de tareas no se verificó.
+Revisar siempre la cuenta y cada acción antes de cualquier apply. No ejecutar `destroy` como parte de esta validación.
 
-En la raíz aislada pasaron `terraform init -lockfile=readonly`, `terraform fmt -check -recursive` y `terraform validate`. Si una actualización de imágenes se aprueba expresamente, el siguiente procedimiento rebuild/push sirve desde la raíz del repositorio. Reemplazar `approvedSha` solo después de seleccionar/revisar el commit; este bloque no se ejecutó durante la consolidación:
+### Reproducir el despliegue de Angular
+
+`frontend/public/config.json` contiene valores públicos de este entorno. Para otro entorno, ajustar únicamente URL, client ID y redirect URI autorizados; no añadir secretos. La rama Amplify `main` tiene builds automáticos desactivados. Desde PowerShell:
 
 ```powershell
-$account = aws sts get-caller-identity --query Account --output text
-if ($LASTEXITCODE -ne 0 -or $account -ne "370935937254") {
-    throw "Cuenta AWS incorrecta"
-}
-Set-Location terraform\recovery-block008
-$backendRepo = terraform output -raw ecr_backend_repository_url
-$notificationsRepo = terraform output -raw ecr_notificaciones_repository_url
-$documentsRepo = terraform output -raw ecr_documentos_repository_url
-$rabbitAdminRepo = terraform output -raw ecr_rabbit_admin_repository_url
-Set-Location ..\..
-
-$approvedSha = "8370645abd3afd36ea0444c36275dc354b758e12"
-$tag = (git rev-parse HEAD).Trim()
-if ($LASTEXITCODE -ne 0 -or $tag -ne $approvedSha) {
-    throw "Revisar y aprobar explícitamente el commit antes de publicar"
-}
-& mvn -B -f backend\pom.xml clean package -DskipTests
-if ($LASTEXITCODE -ne 0) { throw "Falló el build del JAR backend" }
-
-$registry = ($backendRepo -split '/')[0]
-aws ecr get-login-password --region us-east-1 |
-    docker login --username AWS --password-stdin $registry
-if ($LASTEXITCODE -ne 0) { throw "Falló el login ECR" }
-$images = @(
-    @{ Repository = $backendRepo; Dockerfile = "backend\Dockerfile"; Context = "backend" },
-    @{ Repository = $notificationsRepo; Dockerfile = "microservices\notificaciones-service\Dockerfile"; Context = "microservices\notificaciones-service" },
-    @{ Repository = $documentsRepo; Dockerfile = "microservices\documentos-service\Dockerfile"; Context = "microservices\documentos-service" },
-    @{ Repository = $rabbitAdminRepo; Dockerfile = "microservices\rabbit-admin-service\Dockerfile"; Context = "microservices\rabbit-admin-service" }
-)
-foreach ($image in $images) {
-    docker build --platform linux/amd64 --tag "$($image.Repository):$tag" --tag "$($image.Repository):latest" --file $image.Dockerfile $image.Context
-    if ($LASTEXITCODE -ne 0) { throw "Falló docker build: $($image.Context)" }
-    docker push "$($image.Repository):$tag"
-    if ($LASTEXITCODE -ne 0) { throw "Falló docker push: $($image.Context)" }
-    docker push "$($image.Repository):latest"
-    if ($LASTEXITCODE -ne 0) { throw "Falló docker push latest: $($image.Context)" }
-}
+Set-Location frontend
+npm ci
+npm run build
+$appId = "dtxusjagr41he"
+$branch = "main"
+$zip = Join-Path $env:TEMP "pedidos360-frontend.zip"
+Compress-Archive -Path "dist\frontend\browser\*" -DestinationPath $zip -Force
+$deployment = aws amplify create-deployment --app-id $appId --branch-name $branch --region us-east-1 --output json | ConvertFrom-Json
+if ($LASTEXITCODE -ne 0) { throw "No se pudo crear el despliegue Amplify" }
+$uploadCode = curl.exe --silent --show-error --request PUT --upload-file $zip $deployment.zipUploadUrl --output NUL --write-out "%{http_code}"
+if ($LASTEXITCODE -ne 0 -or $uploadCode -ne "200") { throw "Falló la carga del paquete Amplify" }
+aws amplify start-deployment --app-id $appId --branch-name $branch --job-id $deployment.jobId --region us-east-1
+if ($LASTEXITCODE -ne 0) { throw "No se pudo iniciar el despliegue Amplify" }
+Remove-Item -LiteralPath $zip -Force
 ```
 
-### Pendientes, costos y límites
+No imprimir ni registrar `zipUploadUrl`; es una URL temporal firmada. Confirmar el estado final del job con `aws amplify get-job`.
 
-- User Pool Cognito, App Client, API Gateway/JWT, VPC Link, ALB, ECS, RDS, EC2 RabbitMQ y Amplify no estaban disponibles en la cuenta nueva en la revisión cloud. No hay URLs funcionales, login Cognito cloud ni prueba de RDS cloud.
-- Kafka, Kafka UI, Kafka Admin y consumers EV3 permanecen locales; no incluirlos en el stack AWS sin requerimiento y autorización expresa.
-- La simulación IAM permitió acciones ECR y operaciones de presupuesto, pero no acredita permisos de todos los servicios ni `iam:PassRole`. El laboratorio/administrador debe confirmarlos antes del plan integral.
-- Los workflows GitHub Actions de despliegue son manuales. Para ejecutarlos tras autorizar el stack se requieren variables de región, ECR, ECS cluster/servicios, Amplify app/branch y `VITE_COGNITO_DOMAIN`, `VITE_COGNITO_CLIENT_ID`, `VITE_REDIRECT_URI`, `VITE_API_URL`; las credenciales temporales se guardan solo en GitHub Secrets.
-- AWS Budgets no tiene alertas configuradas. Cost Explorer mostraba USD 0 para el 1 y 2 de diciembre, pero puede retrasarse respecto del almacenamiento ECR. Los cuatro artefactos suman ~528 MB; el cargo exacto no se verificó.
-- Estimación previa del stack completo (no cotización): USD 4–5/24 h, USD 28–36/7 días y USD 120–155/30 días. El mes completo superaría el crédito informado de USD 50; limitar una demostración a una ventana corta y habilitar alertas de gasto.
-- La configuración aislada reutiliza la VPC existente y dos AZ; declara RDS privado/cifrado, `db.t3.micro`, 20 GB, single-AZ, backup de un día, protección y snapshot final; ALB interno; cuatro tareas Fargate mínimas (0.25 vCPU/512 MiB); RabbitMQ `t3.medium`; y secretos con período de recuperación de siete días. El código Java no usa AWS SDK, así que las task definitions no asignan el rol compartido del laboratorio como task role de aplicación; el execution role ECS y el instance profile EC2 sí dependen de roles preexistentes y sus permisos efectivos están pendientes. Son decisiones de diseño, no recursos existentes. El `.gitignore` de recuperación excluye state, planes, tfvars, caché de providers y ZIP generado por Lambda.
-- La publicación RabbitMQ ocurre dentro del flujo EV2 antes del commit; Kafka usa `AFTER_COMMIT`. Sin outbox no hay atomicidad: RabbitMQ puede conservar un evento tras rollback y Kafka puede perder el evento si el proceso cae tras el commit y antes de publicar.
+### Costos, control y evidencias finales
 
-No ejecutar `terraform apply`, `destroy` ni workflows de despliegue sin revisar cuenta, permisos, costos, respaldo de RDS y un plan actualizado. No subir state, planes, `.env`, claves ni tokens.
+No hay alarmas AWS Budgets configuradas ni un destinatario autorizado para ellas. Cost Explorer reportó USD 0 para el 1 y 2 de diciembre, dato posiblemente retrasado y **no** equivalente al costo final. La estimación previa del stack completo es USD 4–5/24 h, USD 28–36/7 días y USD 120–155/30 días; no es una cotización. El uso de 30 días superaría el crédito de USD 50 informado. Revisar el costo real en Billing/Cost Explorer diariamente.
 
-### Evidencias que debe conservar el estudiante
+Después de la demostración, reducir tareas ECS a cero y detener la EC2 de RabbitMQ; RDS puede detenerse temporalmente (AWS la reinicia tras el límite del servicio). ALB, VPC Link, almacenamiento, ECR y otros componentes aún pueden generar cargos. No asumir que End Lab detiene todos los recursos. Estas medidas se documentan como opciones y no se ejecutaron; no se ejecutó `destroy`.
 
-1. STS con cuenta autorizada/región, ECR con tags y digests, y evidencia de que los demás servicios siguen pendientes.
-2. Al estar disponible el stack: login Cognito con solicitante y aprobador; UI con estados y consulta PostgreSQL/RDS de las filas, ocultando tokens, datos personales y credenciales.
-3. RabbitMQ Management con nodos, colas, bindings, consumidores, ACK y DLQ.
-4. Kafka UI con topics, particiones, RF/ISR, consumer groups y lag; Metrics tras reinicio.
-5. Kafka Admin con alta/configuración/eliminación de recursos temporales y rechazos HTTP 409 de recursos protegidos.
-6. Consolas de Java, Angular, pruebas y `npm audit`; no presentar los JWT locales como Cognito real ni mensajes sintéticos como eventos de negocio.
+Capturas para entregar, ocultando correo, identificadores personales, tokens y credenciales:
+
+1. Cognito Hosted UI y retorno a Amplify tras login real.
+2. Solicitud creada con estado `PENDIENTE`, y vistas con decisión `APROBADA` y `RECHAZADA`.
+3. API sin token (401) y, usando cuenta sin permisos, respuesta 403.
+4. Evidencia de filas correspondientes en PostgreSQL RDS y ACK/colas en RabbitMQ Management.
+5. Servicios ECS y target group healthy; configuración Amplify publicada.
+6. Para Kafka local: Kafka UI/topics/ISR/grupos/lag, Metrics persistidas tras reinicio y operaciones temporales/rechazos Kafka Admin; ver [README-EV3.md](README-EV3.md).
 
 ## Estructura principal
 
