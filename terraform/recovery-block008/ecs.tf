@@ -12,7 +12,7 @@ resource "aws_cloudwatch_log_group" "backend" {
 # La contrasena de RDS se entrega al contenedor mediante Secrets Manager.
 resource "aws_secretsmanager_secret" "rds_password" {
   name                    = "dsy1107-romo3219801-rds-password"
-  recovery_window_in_days = 0
+  recovery_window_in_days = 7
 }
 
 resource "aws_secretsmanager_secret_version" "rds_password" {
@@ -144,7 +144,7 @@ resource "aws_ecs_task_definition" "backend" {
   container_definitions = jsonencode([
     {
       name      = "pedidos360-backend"
-      image     = "${aws_ecr_repository.backend.repository_url}:latest"
+      image     = "${aws_ecr_repository.backend.repository_url}@sha256:61cd3e3331ffbf1b9ff5226555df826b981f60a50577862c987a5dae531a27f0"
       essential = true
 
       portMappings = [
@@ -156,6 +156,10 @@ resource "aws_ecs_task_definition" "backend" {
       ]
 
       environment = [
+        {
+          name  = "KAFKA_ENABLED"
+          value = "false"
+        },
         {
           name  = "DB_URL"
           value = "jdbc:postgresql://${aws_db_instance.postgres.address}:5432/${aws_db_instance.postgres.db_name}"
@@ -283,7 +287,7 @@ resource "random_password" "rabbitmq_erlang_cookie" {
 
 resource "aws_secretsmanager_secret" "rabbitmq_credentials" {
   name                    = "dsy1107-romo3219801-rabbitmq-credentials"
-  recovery_window_in_days = 0
+  recovery_window_in_days = 7
 
   tags = {
     Project = "Pedidos360"
@@ -558,7 +562,7 @@ resource "aws_ecs_task_definition" "notificaciones" {
   container_definitions = jsonencode([
     {
       name      = "pedidos360-notificaciones"
-      image     = "${aws_ecr_repository.notificaciones.repository_url}:latest"
+      image     = "${aws_ecr_repository.notificaciones.repository_url}@sha256:bd1f7413fac15dd51a20967f601b4863724942403ae3eeca87ee1f697e5fe886"
       essential = true
 
       portMappings = [
@@ -612,7 +616,7 @@ resource "aws_ecs_task_definition" "documentos" {
   container_definitions = jsonencode([
     {
       name      = "pedidos360-documentos"
-      image     = "${aws_ecr_repository.documentos.repository_url}:latest"
+      image     = "${aws_ecr_repository.documentos.repository_url}@sha256:b919938c036e14d13766068554d5d5fe71a6b4bacab59fd1615e08c1667fe78e"
       essential = true
 
       portMappings = [
@@ -666,7 +670,7 @@ resource "aws_ecs_task_definition" "rabbit_admin" {
   container_definitions = jsonencode([
     {
       name      = "pedidos360-rabbit-admin"
-      image     = "${aws_ecr_repository.rabbit_admin.repository_url}:latest"
+      image     = "${aws_ecr_repository.rabbit_admin.repository_url}@sha256:873e078122c733e0bb77c76f2012c258a31c455404037da308990724a6161424"
       essential = true
 
       portMappings = [
