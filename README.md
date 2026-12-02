@@ -311,6 +311,15 @@ No hay alarmas AWS Budgets configuradas ni un destinatario autorizado para ellas
 
 Después de la demostración, reducir tareas ECS a cero y detener la EC2 de RabbitMQ; RDS puede detenerse temporalmente (AWS la reinicia tras el límite del servicio). ALB, VPC Link, almacenamiento, ECR y otros componentes aún pueden generar cargos. No asumir que End Lab detiene todos los recursos. Estas medidas se documentan como opciones y no se ejecutaron; no se ejecutó `destroy`.
 
+### Procedimiento pendiente de validación funcional
+
+1. Abrir la [SPA de Amplify](https://main.dtxusjagr41he.amplifyapp.com/) y elegir **Iniciar sesión con Cognito**. Autenticarse en el Hosted UI con una cuenta de prueba existente del grupo `solicitantes`; no usar credenciales reales de clientes.
+2. Crear dos solicitudes con datos sintéticos, guardar sus IDs y confirmar en la SPA que ambas quedan `PENDIENTE`.
+3. Cerrar sesión y volver a entrar con la cuenta del grupo `aprobadores`. Confirmar que ve las dos solicitudes pendientes; aprobar la primera y rechazar la segunda con un motivo sintético.
+4. Volver a consultar ambas por sus IDs y guardar evidencia de `APROBADA` y `RECHAZADA`. Consultar las mismas filas desde una herramienta autorizada dentro de la VPC; RDS es privado y no se debe abrir al equipo local ni a Internet.
+5. Correlacionar IDs y estados con logs del backend y consumidores RabbitMQ/ACK. No presentar el estado `RUNNING` de un contenedor como prueba de que procesó estos mensajes.
+6. La ruta protegida sin token ya devuelve 401. Para probar 403 falta una cuenta autorizada sin grupo/scope; no se ha creado una y no se debe alterar el grupo de las cuentas existentes.
+
 Capturas para entregar, ocultando correo, identificadores personales, tokens y credenciales:
 
 1. Cognito Hosted UI y retorno a Amplify tras login real.
