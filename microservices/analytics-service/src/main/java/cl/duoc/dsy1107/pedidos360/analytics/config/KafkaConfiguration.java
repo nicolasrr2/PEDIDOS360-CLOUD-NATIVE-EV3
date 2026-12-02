@@ -48,6 +48,7 @@ public class KafkaConfiguration {
         JsonSerializer<Object> jsonSerializer = new JsonSerializer<>();
         Map<Class<?>, Serializer<?>> serializers = new LinkedHashMap<>();
         serializers.put(byte[].class, new ByteArraySerializer());
+        serializers.put(SolicitudEvent.class, jsonSerializer);
         serializers.put(AnalyticsEvent.class, jsonSerializer);
 
         return new DefaultKafkaProducerFactory<>(
