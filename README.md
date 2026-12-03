@@ -63,7 +63,7 @@ La arquitectura cloud del diagrama corresponde a recursos desplegados y verifica
 - **Metrics Service:** consume eventos analíticos y persiste métricas en H2 local.
 - **Kafka Admin:** administra topics y consumer groups del clúster local.
 
-Los cuatro servicios Kafka están descritos y probados en [README-EV3.md](README-EV3.md); no se incluyen en el despliegue AWS preparado.
+Kafka agrega tres microservicios Java independientes (Analytics, Metrics y Kafka Admin) más el productor integrado en el backend. Son cuatro componentes Kafka, no cuatro microservicios; están descritos en [README-EV3.md](README-EV3.md) y no se incluyen en el despliegue AWS preparado.
 
 ## Seguridad, identidad y autorización
 
@@ -128,7 +128,13 @@ docker compose -f rabbitmq\docker-compose.yml up -d
 
 `backend/docker-compose.yml` y los valores de `application.yml` incluyen credenciales de **desarrollo local solamente**. No reutilizarlas en cloud ni en producción. Si `rabbitmq/.env` ya existe, conservarlo; no sobrescribirlo ni publicarlo.
 
-2. Ejecutar backend y consumidores RabbitMQ en terminales separadas:
+2. Ejecutar backend y consumidores RabbitMQ en terminales separadas. Antes de iniciar cada proceso Java, define las variables de esa terminal con los valores locales de `rabbitmq/.env` (no guardes estos valores en archivos versionados):
+
+```powershell
+$env:RABBITMQ_ADDRESSES = "localhost:5672,localhost:5673,localhost:5674"
+$env:RABBITMQ_USERNAME = "<usuario-local>"
+$env:RABBITMQ_PASSWORD = "<contraseña-local>"
+```
 
 ```powershell
 Set-Location backend
@@ -150,7 +156,18 @@ Set-Location microservices\rabbit-admin-service
 mvn spring-boot:run
 ```
 
-El backend usa PostgreSQL `localhost:5432` y las direcciones RabbitMQ locales del `application.yml`. Configure valores locales solo en su entorno de trabajo.
+El backend y los tres procesos RabbitMQ Java usan las variables `RABBITMQ_ADDRESSES`, `RABBITMQ_USERNAME` y `RABBITMQ_PASSWORD`. En cada terminal, defina los valores locales de proceso antes de ejecutar `mvn spring-boot:run`; `rabbitmq/.env` usa `RABBITMQ_USER` para Compose, mientras que las aplicaciones Java esperan `RABBITMQ_USERNAME`. No copie contraseñas a comandos versionados ni al README. El backend usa PostgreSQL `localhost:5432`.
+
+Para validar Cognito con el backend local, configure el issuer del user pool (no el dominio Hosted UI) y el mismo client ID público de la SPA:
+
+```powershell
+Set-Location backend
+$config = Get-Content ..\frontend\public\config.json -Raw | ConvertFrom-Json
+$env:COGNITO_ISSUER = "https://cognito-idp.us-east-1.amazonaws.com/us-east-1_JmQfZuP0u"
+$env:COGNITO_CLIENT_ID = $config.COGNITO_CLIENT_ID
+```
+
+El issuer corresponde al pool Cognito `us-east-1_JmQfZuP0u`; el backend sigue validando firma, issuer, audiencia y autorización JWT.
 
 3. Configurar `frontend/public/config.json` con los valores públicos del entorno local (sin secretos ni tokens) y ejecutar Angular:
 
@@ -160,13 +177,31 @@ npm ci
 npm start
 ```
 
-La SPA queda en `http://localhost:4200/`. El `frontend/public/config.json` versionado apunta al entorno Amplify/Cognito desplegado; para ejecución local, cambiar `REDIRECT_URI` a `http://localhost:4200/` y `API_URL` a `http://localhost:8080` (o al entorno que se vaya a probar). Los identificadores y dominios Cognito son públicos; nunca añadir un client secret. Para incorporar Kafka, iniciar los servicios y consumers con el procedimiento de [README-EV3.md](README-EV3.md). No habilitar Kafka por defecto ni en el backend cloud.
+La SPA queda en `http://localhost:4200/`. `frontend/public/config.json` es configuración de ejecución, no almacena un secreto. Para usar Cognito desde Angular local, conserva el dominio y client ID públicos, cambia `REDIRECT_URI` a `http://localhost:4200/` y mantén `API_URL` en el API Gateway cloud ya configurado: Terraform autoriza ese callback y el origen CORS `http://localhost:4200` con `Authorization` y `Content-Type`. No uses el dominio Hosted UI como `COGNITO_ISSUER`, y no añadas un client secret.
+
+El backend local no configura CORS para `http://localhost:4200`; por eso, no apuntes el navegador directamente a `http://localhost:8080`. Si necesitas usar el backend local, establece temporalmente `API_URL` en `/api` y crea el proxy fuera del repositorio:
+
+```powershell
+Set-Location frontend
+$proxyPath = Join-Path $env:TEMP "pedidos360-angular-proxy.json"
+@'
+{
+  "/api": {
+    "target": "http://localhost:8080",
+    "pathRewrite": { "^/api": "" }
+  }
+}
+'@ | Set-Content -Encoding utf8 -Path $proxyPath
+npm start -- --proxy-config $proxyPath
+```
+
+El proxy solo resuelve el origen del navegador; reenvía el Bearer token y no desactiva la validación JWT ni los scopes. No versionar el proxy ni la modificación temporal de `config.json`; restaurar la configuración al terminar. El flujo cloud (Amplify/Cognito/API Gateway) y las pruebas Kafka locales son demostraciones separadas: las pruebas locales usan JWT sintéticos de laboratorio, no una sesión Cognito. Para incorporar Kafka, iniciar los servicios y consumers con el procedimiento de [README-EV3.md](README-EV3.md); no habilitar Kafka por defecto ni en el backend cloud.
 
 ## Pruebas y estado de QA
 
 Resultados verificados al cierre local de EV3; esta consolidación documental no vuelve a ejecutar las suites:
 
-- Java: compilación aprobada en los siete módulos y **41/41 casos distintos aprobados**, 0 fallidos y 0 errores. `mvn -B clean verify` ejecutó 40 y omitió la integración Kafka real opcional; al ejecutarla separadamente contra el clúster local, pasó 1/1.
+- Java: la suite de referencia previa registró 29 pruebas en los módulos no afectados. Para las correcciones EV3, `mvn -B clean verify` pasó en Kafka Admin (24 aprobadas, 0 fallidas, 1 integración condicionada omitida), Analytics (7/7) y Metrics (3/3); la integración Admin real pasó luego 1/1 contra el clúster y recursos temporales. En conjunto, los tres módulos afectados tienen **35/35 casos distintos aprobados, 0 fallidos y 0 pendientes de ejecución**; el conteo incluye la integración ejecutada por separado. El catálogo total suma **64 casos distintos con evidencia de aprobación** (29 de la suite previa y 35 de los módulos afectados); no se repitió una compilación completa de los siete módulos.
 - Angular: `npm run build` aprobado y **8/8** pruebas ChromeHeadless aprobadas el 2026-12-03.
 - `npm audit --omit=dev`: **0 vulnerabilidades** el 2026-12-03.
 - Flujo local de negocio: creación y aprobación/rechazo con PostgreSQL, RabbitMQ y Kafka; detalles y correlaciones en [README-EV3.md](README-EV3.md).
@@ -212,7 +247,7 @@ Set-Location (git rev-parse --show-toplevel)
 .\kafka\admin-e2e.ps1
 ```
 
-`business-flow-e2e.ps1` necesita el backend y los servicios locales disponibles, usa autenticación firmada solo para laboratorio y persiste solicitudes locales; no apuntarlo a PostgreSQL cloud/compartido. `error-resilience-e2e.ps1` usa mensajes sintéticos, topics temporales `ev3-lab-*` y H2 en memoria. No emplear mensajes directos de Kafka CLI como sustituto del flujo real.
+`business-flow-e2e.ps1` inicia sus propios procesos Java para Notificaciones, Documentos y Backend; requiere sus JAR compilados, los contenedores locales correspondientes y los puertos 8080, 8082 y 8083 libres. Usa autenticación firmada solo para laboratorio y persiste solicitudes locales; no apuntarlo a PostgreSQL cloud/compartido. `error-resilience-e2e.ps1` usa mensajes sintéticos, topics temporales `ev3-lab-*` y H2 en memoria. No emplear mensajes directos de Kafka CLI como sustituto del flujo real.
 
 ## RabbitMQ EV2
 

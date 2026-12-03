@@ -41,6 +41,15 @@ class AnalyticsProcessorTest {
     }
 
     @Test
+    void rejectsEventTypeAndStatusMismatch() {
+        var mismatched = event("source-mismatch", "SOLICITUD_CREATED", "APROBADA");
+
+        assertThatThrownBy(() -> processor.derive(mismatched))
+                .isInstanceOf(InvalidKafkaEventException.class)
+                .hasMessageContaining("incompatible");
+    }
+
+    @Test
     void tracksSuccessfullyPublishedSourceEvents() {
         assertThat(processor.alreadyPublished("source-3")).isFalse();
         processor.markPublished("source-3");
@@ -48,13 +57,17 @@ class AnalyticsProcessorTest {
     }
 
     private SolicitudEvent event(String eventId, String eventType) {
+        return event(eventId, eventType, "APROBADA");
+    }
+
+    private SolicitudEvent event(String eventId, String eventType, String status) {
         return new SolicitudEvent(
                 eventId,
                 7L,
                 eventType,
                 Instant.parse("2026-11-29T12:00:00Z"),
                 1,
-                "APROBADA",
+                status,
                 "Vacaciones",
                 LocalDate.parse("2026-12-01"),
                 LocalDate.parse("2026-12-05")

@@ -259,6 +259,18 @@ try {
         fechaFin = $endDate
     } | ConvertTo-Json -Compress
     Send-LabRecord $eventsTopic 'invalid-dto' $invalidSolicitud
+    $nullEventIdSolicitud = [ordered]@{
+        eventId = $null
+        solicitudId = $requestId + 3
+        eventType = 'SOLICITUD_CREATED'
+        occurredAt = $occurredAt
+        schemaVersion = 1
+        status = 'PENDIENTE'
+        requestType = 'EV3_LAB'
+        fechaInicio = $startDate
+        fechaFin = $endDate
+    } | ConvertTo-Json -Compress
+    Send-LabRecord $eventsTopic 'null-event-id' $nullEventIdSolicitud
     $unknownSolicitud = [ordered]@{
         eventId = [Guid]::NewGuid().ToString()
         solicitudId = $requestId + 2
@@ -271,7 +283,19 @@ try {
         fechaFin = $endDate
     } | ConvertTo-Json -Compress
     Send-LabRecord $eventsTopic 'unknown-type' $unknownSolicitud
-    Wait-LabTopicCount "$eventsTopic.DLT" 3
+    $mismatchedSolicitud = [ordered]@{
+        eventId = [Guid]::NewGuid().ToString()
+        solicitudId = $requestId + 4
+        eventType = 'SOLICITUD_CREATED'
+        occurredAt = $occurredAt
+        schemaVersion = 1
+        status = 'APROBADA'
+        requestType = 'EV3_LAB'
+        fechaInicio = $startDate
+        fechaFin = $endDate
+    } | ConvertTo-Json -Compress
+    Send-LabRecord $eventsTopic 'mismatched-type-status' $mismatchedSolicitud
+    Wait-LabTopicCount "$eventsTopic.DLT" 5
 
     Send-LabRecord $eventsTopic "$requestId" $validSolicitud
     Start-Sleep -Milliseconds 900
@@ -364,6 +388,7 @@ try {
     }
     $failed = $false
     Write-Output "PASS: synthetic analytics JSON/DTO/type DLT records: $(Get-LabTopicCount "$eventsTopic.DLT")"
+    Write-Output "PASS: null eventId and mismatched event type/status were rejected to the DLT"
     Write-Output "PASS: transient output-topic failure recovered; one derived event was published"
     Write-Output "PASS: duplicate source event did not produce another derived event"
     Write-Output "PASS: duplicate eventId/sourceEventId produced one persisted metric for request $requestId"

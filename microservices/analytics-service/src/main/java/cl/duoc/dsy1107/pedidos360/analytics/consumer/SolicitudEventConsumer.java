@@ -36,9 +36,13 @@ public class SolicitudEventConsumer {
             @Header(KafkaHeaders.RECEIVED_PARTITION) int partition,
             @Header(KafkaHeaders.OFFSET) long offset
     ) {
-        String eventId = event == null ? "unavailable" : event.eventId();
+        String eventId = event == null || event.eventId() == null
+                ? "unavailable"
+                : event.eventId();
         try {
-            if (event != null && processor.alreadyPublished(event.eventId())) {
+            var analyticsEvent = processor.derive(event);
+            eventId = analyticsEvent.sourceEventId();
+            if (processor.alreadyPublished(eventId)) {
                 log.info(
                         "Evento duplicado omitido: topic={}, partition={}, offset={}, eventId={}",
                         topic,
@@ -49,9 +53,8 @@ public class SolicitudEventConsumer {
                 return;
             }
 
-            var analyticsEvent = processor.derive(event);
             publisher.publish(analyticsEvent);
-            processor.markPublished(event.eventId());
+            processor.markPublished(eventId);
             log.info(
                     "Evento analítico publicado: topic={}, partition={}, offset={}, eventId={}, solicitudId={}",
                     topic,

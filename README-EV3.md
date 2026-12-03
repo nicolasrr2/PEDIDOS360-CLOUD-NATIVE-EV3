@@ -52,6 +52,14 @@ La inicialización idempotente está en [`kafka/init-topics.sh`](kafka/init-topi
 
 Los cuatro tópicos tuvieron ISR completo en la verificación de cierre. No se declaran otros tópicos de negocio.
 
+### Justificación de retención y paralelismo (R7)
+
+- Los eventos de dominio se conservan **30 días** para diagnóstico y eventual reprocesamiento. Los eventos analíticos derivados se conservan **7 días** porque pueden reconstruirse desde los eventos de dominio aún dentro de su ventana de 30 días. Las DLT retienen **30 días** para investigar y recuperar errores.
+- `cleanup.policy=delete` mantiene un historial temporal con vencimiento por retención; no se compactan estos flujos de eventos.
+- **Tres particiones** permiten paralelismo y mantienen el orden de cada solicitud dentro de su partición, ya que el productor usa `solicitudId` como clave.
+- **RF=3**, `min.insync.replicas=2` y `acks=all` permiten tolerar la pérdida de un broker cuando quedan al menos dos réplicas sincronizadas para la partición afectada; no garantizan disponibilidad si se pierde el quórum sincronizado.
+- Analytics ejecuta dos consumidores del mismo grupo para repartir las particiones. Metrics mantiene una instancia porque su persistencia es H2 local y no se comparte entre instancias.
+
 ## Contratos, productores y consumidores
 
 El DTO de solicitud (`SolicitudKafkaEvent` / `SolicitudEvent`, según módulo) incluye `eventId`, `solicitudId`, tipo y estado, fechas y `schemaVersion`. Los tipos de dominio son `SOLICITUD_CREATED`, `SOLICITUD_APPROVED` y `SOLICITUD_REJECTED`. La clave Kafka es el ID de solicitud, manteniendo relacionados los eventos de una solicitud en la misma partición. No se envían email, sujeto Cognito, motivo ni comentario del aprobador.
@@ -68,7 +76,8 @@ Archivos principales:
 ## Errores, entrega y garantías
 
 - Los consumers usan `ErrorHandlingDeserializer`, `enable-auto-commit=false` y `ack-mode=record`. El offset se confirma después de procesar o de comprobar la publicación del mensaje recuperado a la DLT.
-- JSON ilegible, DTO inválido y tipo/estado desconocido son errores no reintentables y terminan en la DLT del tópico fuente. Los errores recuperables reintentan hasta tres veces con backoff exponencial (inicial 250 ms, multiplicador 2, máximo 2 s); agotados los intentos, se deriva a DLT.
+- Analytics valida el payload antes de consultar deduplicación; `SOLICITUD_CREATED` exige `PENDIENTE`, `SOLICITUD_APPROVED` exige `APROBADA` y `SOLICITUD_REJECTED` exige `RECHAZADA`. Un `eventId` nulo o una combinación tipo/estado incoherente es inválido y no alcanza la operación de deduplicación.
+- JSON ilegible, DTO inválido, tipo desconocido y estado incompatible son errores no reintentables y terminan en la DLT del tópico fuente. Los errores recuperables reintentan exactamente tres veces por defecto, con backoff exponencial inicial de 250 ms, multiplicador 2 y tope configurable de 2 s; el test de `BackOff` verifica tres demoras y luego `STOP`. Agotados los intentos, se deriva a DLT.
 - Los logs registran tópico, partición, offset, `eventId` si se pudo deserializar y causa del error.
 - Metrics usa H2 local con unicidad por `sourceEventId` y el volumen `metrics-data`; su deduplicación sobrevive al reinicio mientras se conserve el volumen. Analytics deduplica en memoria por instancia, no de forma persistente/global.
 - El `eventId` analítico es determinista a partir de `sourceEventId`. Ante una repetición podría existir otro registro en el topic con la misma identidad; la deduplicación en memoria de Analytics no es garantía global Exactly Once.
@@ -97,6 +106,8 @@ mvn spring-boot:run
 ```
 
 No establecer `KAFKA_ENABLED=true` en cloud. El `application.yml` conserva el valor predeterminado `false`.
+
+La demostración Kafka es local y separada de Amplify/Cognito y de los servicios cloud. `business-flow-e2e.ps1` firma JWT efímeros para laboratorio, inicia sus propios procesos Java y requiere los JAR compilados, los contenedores PostgreSQL/RabbitMQ/Kafka existentes y los puertos 8080, 8082 y 8083 libres. No usa Cognito ni despliega Kafka en AWS.
 
 Inspeccionar tópicos y consumer groups reales:
 
@@ -140,11 +151,11 @@ Disponible solo en laboratorio local, `127.0.0.1:8086`; no se publica en Interne
 
 Solo se eliminan tópicos `ev3-admin-test-*` y grupos `ev3-admin-test-group-*`. Topics esenciales/DLT están protegidos; no se permiten reducciones de particiones ni modificaciones/eliminaciones de grupos activos. Las operaciones protegidas responden HTTP 409.
 
-## Resultados de pruebas y evidencias
+`TopicCreateRequest` requiere nombre, particiones y factor de replicación; si no se entrega min ISR, el servicio aplica el valor seguro del clúster local `min(2, RF)`. El valor efectivo se comprueba frente al RF. `OffsetRequest` rechaza mapas ausentes/vacíos, nombres en blanco, particiones/offsets nulos o negativos y particiones que no existen en el tópico; los payloads inválidos responden HTTP 400. La protección de borrado de tópicos esenciales se prueba mediante MockMvc/servicio simulado y se verifica que no se invoque el AdminClient; el E2E no envía DELETE a tópicos esenciales.
 
 ### Flujo real de solicitudes
 
-[`business-flow-e2e.ps1`](kafka/business-flow-e2e.ps1) usó backend, PostgreSQL, RabbitMQ y Kafka locales con JWT RS256 y JWKS efímeros de laboratorio; no se deshabilitó autorización y no es una prueba Cognito cloud.
+[`business-flow-e2e.ps1`](kafka/business-flow-e2e.ps1) inició sus propios procesos de Backend, Notificaciones y Documentos, usando PostgreSQL, RabbitMQ y Kafka locales con JWT RS256 y JWKS efímeros de laboratorio; no se deshabilitó autorización y no es una prueba Cognito cloud.
 
 - Solicitudes 9 y 10 recorrieron estados `PENDIENTE` y, respectivamente, `APROBADA` y `RECHAZADA`. PostgreSQL persistió las filas, los consumidores RabbitMQ confirmaron eventos y Kafka generó los cuatro eventos de dominio; Metrics conservó cuatro eventos analíticos.
 - Correlaciones observadas entre `sourceEventId` y `eventId` analítico:
@@ -163,15 +174,15 @@ Solo se eliminan tópicos `ev3-admin-test-*` y grupos `ev3-admin-test-group-*`. 
 
 ### Errores sintéticos y DLT
 
-[`error-resilience-e2e.ps1`](kafka/error-resilience-e2e.ps1) usa tópicos `ev3-lab-*` y H2 en memoria; son registros sintéticos, no solicitudes de negocio. En cada consumer se enviaron JSON ilegible, DTO inválido y tipo desconocido: tres registros por DLT; después se procesaron mensajes válidos. También se verificó recuperación de una publicación transitoriamente fallida, agotamiento de reintentos con envío a DLT y duplicación por `eventId`/`sourceEventId`. Tras el fallo recuperable se produjo exactamente un evento derivado; Metrics conservó una métrica para el source ID repetido. Los tópicos temporales se limpian al finalizar.
+[`error-resilience-e2e.ps1`](kafka/error-resilience-e2e.ps1) usa tópicos `ev3-lab-*` y H2 en memoria; son registros sintéticos, no solicitudes de negocio. Tras las correcciones, Analytics envió cinco casos inválidos a su DLT (JSON ilegible, DTO inválido, `eventId` nulo, tipo desconocido y tipo/estado incoherente); Metrics envió tres (JSON ilegible, DTO inválido y tipo desconocido). Los mensajes válidos posteriores se procesaron. También se verificó recuperación de una publicación transitoriamente fallida, agotamiento de reintentos con envío a DLT y duplicación por `eventId`/`sourceEventId`. Tras el fallo recuperable se produjo exactamente un evento derivado; Metrics conservó una métrica para el source ID repetido. El E2E terminó correctamente y limpió los tópicos temporales.
 
 La ejecución reveló y permitió corregir el serializer `SolicitudEvent` faltante para la DLT de Analytics. La deduplicación Analytics continúa en memoria por instancia; no es deduplicación persistente global.
 
 ### Kafka Admin y suites
 
-[`admin-e2e.ps1`](kafka/admin-e2e.ps1) confirmó operaciones reales sobre recursos temporales, no tópicos de negocio: creación y consulta del clúster; creación de tópico RF=3; actualización de `retention.ms` de 60000 a 120000, `cleanup.policy` y min ISR; aumento de particiones de 1 a 2; e inspección efectiva de configuración y particiones. También produjo un mensaje en el tópico temporal, consultó el grupo y sus offsets, confirmó HTTP 409 al intentar cambiar offsets con el grupo activo y actualizó offsets tras quedar inactivo; finalmente eliminó el grupo y tópico temporales. Se rechazó el borrado de un tópico esencial con HTTP 409. El AdminClient real adicional del 2026-12-03 creó, inspeccionó y eliminó un tópico temporal.
+[`admin-e2e.ps1`](kafka/admin-e2e.ps1) pasó contra el JAR recién compilado y el clúster local usando un tópico y un consumer group temporales: creó/listó/inspeccionó el tópico, actualizó `retention.ms` de 60000 a 120000, `cleanup.policy`, min ISR y particiones de 1 a 2, y verificó los valores efectivos con Kafka CLI. Inspeccionó el grupo y offsets; el cambio activo respondió HTTP 409, una partición inexistente HTTP 400 y el cambio inactivo quedó visible con offset 0. Un duplicado respondió HTTP 409. El script comprueba códigos HTTP y exit codes, espera por el estado real del grupo y limpia los recursos en `finally` (`CLEANUP_OK`). No llama DELETE sobre tópicos esenciales. El test AdminClient real creó, inspeccionó y eliminó un tópico temporal, y confirmó el min ISR por defecto 2.
 
-La verificación actual compiló los siete módulos Java. `mvn -B clean verify` contabilizó 41 pruebas: **40 aprobadas, 0 fallidas, 0 errores y 1 omitida** (`KafkaAdminRealIntegrationTest`, condicionada por `KAFKA_REAL_INTEGRATION`). Ejecutada por separado contra el clúster local el 2026-12-03, esa integración pasó **1/1**; por tanto, los **41 casos distintos están aprobados**. Creó, inspeccionó y eliminó un tópico `ev3-admin-test-integration-*`, cuya ausencia se verificó después.
+Después de los cambios, `mvn -B clean verify` de los tres módulos afectados registró **34 aprobados, 0 fallidos, 0 errores y 1 omitido** (integración Admin condicionada por `KAFKA_REAL_INTEGRATION`). Ejecutada por separado contra el clúster local, esa integración pasó **1/1**. El resultado combinado es **35/35 casos distintos aprobados, 0 fallidos y 0 pendientes de ejecución**; el informe Surefire actualizado muestra Kafka Admin 25/25, Analytics 7/7 y Metrics 3/3. No se repitió la suite completa de los siete módulos: los otros 29 casos corresponden a la ejecución de referencia previa. El catálogo actual suma **64 pruebas Java distintas con evidencia de aprobación**.
 
 | Módulo Java | Pruebas |
 |---|---:|
@@ -179,12 +190,12 @@ La verificación actual compiló los siete módulos Java. `mvn -B clean verify` 
 | Notificaciones | 4 |
 | Documentos | 4 |
 | Rabbit Admin | 10 |
-| Analytics | 3 |
-| Metrics | 1 |
-| Kafka Admin | 8 |
-| **Total** | **41** |
+| Analytics | 7 |
+| Metrics | 3 |
+| Kafka Admin | 25 |
+| **Total** | **64** |
 
-Angular tuvo `npm run build` aprobado y **8/8** pruebas ChromeHeadless aprobadas el 2026-12-03. `npm audit --omit=dev` reportó **0 vulnerabilidades**. Para repetir la integración AdminClient temporal:
+Angular tuvo `npm run build` aprobado y **8/8** pruebas ChromeHeadless aprobadas el 2026-12-03; no se repitieron porque los cambios de este bloque no lo afectan. `npm audit --omit=dev` reportó **0 vulnerabilidades** en la verificación previa. Para repetir la integración AdminClient temporal:
 
 ```powershell
 $env:KAFKA_REAL_INTEGRATION = "true"
@@ -199,13 +210,13 @@ mvn -B -Dtest=KafkaAdminRealIntegrationTest test
 |---|---:|---|---|---|
 | R1. Configuración de cliente Kafka | 12% | `backend/src/main/resources/application.yml`; `backend/src/main/java/cl/duoc/dsy1107/pedidos360/messaging/config/KafkaMessagingConfiguration.java`; `backend/src/main/java/cl/duoc/dsy1107/pedidos360/messaging/config/KafkaMessagingProperties.java`; `microservices/analytics-service/src/main/resources/application.yml`; `microservices/analytics-service/src/main/java/cl/duoc/dsy1107/pedidos360/analytics/config/KafkaConfiguration.java`; `microservices/analytics-service/src/main/java/cl/duoc/dsy1107/pedidos360/analytics/config/KafkaMessagingProperties.java`; `microservices/metrics-service/src/main/resources/application.yml`; `microservices/metrics-service/src/main/java/cl/duoc/dsy1107/pedidos360/metrics/config/KafkaConfiguration.java`; `microservices/metrics-service/src/main/java/cl/duoc/dsy1107/pedidos360/metrics/config/KafkaMessagingProperties.java`; `microservices/kafka-admin-service/src/main/java/cl/duoc/dsy1107/pedidos360/kafkaadmin/config/KafkaAdminClientConfig.java` | Verificación de siete módulos; configuración de productores y consumers con JSON, bootstrap servers, grupos, ACK/idempotencia y límites de reintento | **PASS local** |
 | R2. Productores y consumidores en ambos tópicos con DTO | 12% | `backend/src/main/java/cl/duoc/dsy1107/pedidos360/messaging/producer/KafkaSolicitudEventPublisher.java`; `backend/src/main/java/cl/duoc/dsy1107/pedidos360/messaging/event/SolicitudKafkaEvent.java`; `microservices/analytics-service/src/main/java/cl/duoc/dsy1107/pedidos360/analytics/consumer/SolicitudEventConsumer.java`; `microservices/analytics-service/src/main/java/cl/duoc/dsy1107/pedidos360/analytics/dto/SolicitudEvent.java`; `microservices/analytics-service/src/main/java/cl/duoc/dsy1107/pedidos360/analytics/service/AnalyticsPublisher.java`; `microservices/analytics-service/src/main/java/cl/duoc/dsy1107/pedidos360/analytics/dto/AnalyticsEvent.java`; `microservices/metrics-service/src/main/java/cl/duoc/dsy1107/pedidos360/metrics/consumer/AnalyticsEventConsumer.java`; `microservices/metrics-service/src/main/java/cl/duoc/dsy1107/pedidos360/metrics/dto/AnalyticsEvent.java` | Flujo real correlacionó eventos de ambos tópicos entre solicitudes 9 y 10; lectura de Metrics | **PASS local** |
-| R3. Microservicio administrador Kafka | 6% | `microservices/kafka-admin-service/src/main/java/cl/duoc/dsy1107/pedidos360/kafkaadmin/controller/KafkaAdminController.java`; `microservices/kafka-admin-service/src/main/java/cl/duoc/dsy1107/pedidos360/kafkaadmin/service/KafkaAdminService.java`; `microservices/kafka-admin-service/src/test/java/cl/duoc/dsy1107/pedidos360/kafkaadmin/service/KafkaAdminRealIntegrationTest.java`; `kafka/admin-e2e.ps1` | 7 pruebas unitarias aprobadas y 1 prueba AdminClient real aprobada el 2026-12-03; tópico temporal eliminado | **PASS local** |
+| R3. Microservicio administrador Kafka | 6% | DTOs `TopicCreateRequest`/`OffsetRequest`; `KafkaAdminService`; `KafkaAdminController`; `AdminDtoValidationTest`; `KafkaAdminControllerTest`; `KafkaAdminServiceTest`; `KafkaAdminRealIntegrationTest`; `kafka/admin-e2e.ps1` | HTTP 400 para campos y mapas inválidos; min ISR coherente con RF; partición real fuera de rango rechazada; AdminClient real 1/1 y E2E temporal aprobados | **PASS local** |
 | R4. Productores y serializers adecuados | 14% | `backend/src/main/java/cl/duoc/dsy1107/pedidos360/messaging/config/KafkaMessagingConfiguration.java`; `backend/src/main/java/cl/duoc/dsy1107/pedidos360/messaging/producer/KafkaSolicitudEventPublisher.java`; `microservices/analytics-service/src/main/java/cl/duoc/dsy1107/pedidos360/analytics/config/KafkaConfiguration.java`; DTOs Kafka | Clave String por solicitud, JSON, `acks=all`, idempotencia y serializer específico para DLT comprobados | **PASS local** |
 | R5. Consumers con lógica de dominio separada | 14% | `microservices/analytics-service/src/main/java/cl/duoc/dsy1107/pedidos360/analytics/consumer/SolicitudEventConsumer.java`; `microservices/analytics-service/src/main/java/cl/duoc/dsy1107/pedidos360/analytics/service/AnalyticsProcessor.java`; `microservices/analytics-service/src/main/java/cl/duoc/dsy1107/pedidos360/analytics/service/AnalyticsPublisher.java`; `microservices/metrics-service/src/main/java/cl/duoc/dsy1107/pedidos360/metrics/service/MetricsService.java` | Transformación a evento analítico y persistencia consultable en Metrics | **PASS local** |
-| R6. Validaciones, logging y reintentos | 12% | `microservices/analytics-service/src/main/java/cl/duoc/dsy1107/pedidos360/analytics/exception/InvalidKafkaEventException.java`; `microservices/analytics-service/src/main/java/cl/duoc/dsy1107/pedidos360/analytics/exception/RetryableKafkaProcessingException.java`; `microservices/metrics-service/src/main/java/cl/duoc/dsy1107/pedidos360/metrics/exception/InvalidKafkaEventException.java`; `kafka/error-resilience-e2e.ps1` | JSON/DTO/tipo inválido, recuperación y agotamiento de reintentos, DLT de ambos tópicos y procesamiento posterior | **PASS local** |
+| R6. Validaciones, logging y reintentos | 12% | `AnalyticsProcessor`; `SolicitudEventConsumer`; `KafkaConfiguration` de Analytics y Metrics; `SolicitudEventConsumerTest`; ambos `KafkaRetryBackOffTest`; `kafka/error-resilience-e2e.ps1` | eventId nulo y tipo/estado incoherente rechazados; tres demoras de reintento verificadas y STOP; E2E: 5 eventos Analytics y 3 Metrics a DLT, recuperación/agotamiento y continuidad válida | **PASS local** |
 | R7. Retención, cleanup, particiones y replicación | 12% | `kafka/init-topics.sh`; `kafka/docker-compose.yml` | Inspección real el 2026-12-03: cuatro topics de negocio/DLT con 3 particiones, RF=3, min ISR=2, `cleanup.policy=delete`, retenciones configuradas e ISR 3/3 | **PASS local** |
 | R8. Consumer groups, balanceo y resiliencia | 12% | `kafka/docker-compose.yml`; `microservices/analytics-service/src/main/resources/application.yml`; `microservices/metrics-service/src/main/resources/application.yml` | Inspección real el 2026-12-03: 2 miembros `pedidos360-analytics`, 1 miembro `pedidos360-metrics`, lag 0 en todas las particiones; rebalanceo y recuperación de broker verificados previamente | **PASS local** |
-| R9. Administración de tópicos y grupos | 6% | `microservices/kafka-admin-service/src/main/java/cl/duoc/dsy1107/pedidos360/kafkaadmin/controller/KafkaAdminController.java`; `microservices/kafka-admin-service/src/main/java/cl/duoc/dsy1107/pedidos360/kafkaadmin/service/KafkaAdminService.java`; `microservices/kafka-admin-service/src/test/java/cl/duoc/dsy1107/pedidos360/kafkaadmin/service/KafkaAdminRealIntegrationTest.java`; `kafka/admin-e2e.ps1` | Evidencia previa del E2E: creación, inspección y actualización de configuración/particiones de tópico; inspección de grupo/offsets, rechazo de actualización activa y actualización de grupo inactivo; limpieza de recursos temporales. Integración AdminClient real actual aprobada | **PASS local** |
+| R9. Administración de tópicos y grupos | 6% | `KafkaAdminController`; `KafkaAdminService`; `KafkaAdminRealIntegrationTest`; `KafkaAdminControllerTest`; `KafkaAdminServiceTest`; `kafka/admin-e2e.ps1` | E2E real temporal: crear/listar/inspeccionar/actualizar tópico y verificar valores efectivos; inspeccionar grupo/offsets, rechazar cambio activo, actualizar e inspeccionar offset inactivo; limpieza verificada. Protecciones esenciales probadas con mocks, sin DELETE real | **PASS local** |
 
 **Ponderación total: 100%.** Los resultados son locales y no acreditan despliegue de Kafka en AWS.
 

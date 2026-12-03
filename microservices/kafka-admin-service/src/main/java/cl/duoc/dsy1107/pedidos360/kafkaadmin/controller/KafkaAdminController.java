@@ -42,6 +42,9 @@ public class KafkaAdminController {
     @PostMapping("/topics")
     @ResponseStatus(HttpStatus.CREATED)
     public Map<String, Object> createTopic(@Valid @RequestBody TopicCreateRequest request) {
+        if (request == null) {
+            throw new IllegalArgumentException("La solicitud de creación del topic es obligatoria");
+        }
         service.createTopic(request);
         return Map.of("name", request.name(), "status", "created");
     }
@@ -81,6 +84,9 @@ public class KafkaAdminController {
     public Map<String, Object> alterOffsets(
             @PathVariable String groupId,
             @Valid @RequestBody OffsetRequest request) {
+        if (request == null) {
+            throw new IllegalArgumentException("La solicitud de offsets es obligatoria");
+        }
         service.alterOffsets(groupId, request);
         return Map.of("groupId", groupId, "status", "offsets-updated");
     }

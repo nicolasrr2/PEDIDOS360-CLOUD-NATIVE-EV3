@@ -8,6 +8,7 @@ import jakarta.validation.Validator;
 import java.nio.charset.StandardCharsets;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
+import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
@@ -21,10 +22,10 @@ public class AnalyticsProcessor {
             "SOLICITUD_APPROVED",
             "SOLICITUD_REJECTED"
     );
-    private static final Set<String> STATUSES = Set.of(
-            "PENDIENTE",
-            "APROBADA",
-            "RECHAZADA"
+    private static final Map<String, String> REQUIRED_STATUS_BY_EVENT_TYPE = Map.of(
+            "SOLICITUD_CREATED", "PENDIENTE",
+            "SOLICITUD_APPROVED", "APROBADA",
+            "SOLICITUD_REJECTED", "RECHAZADA"
     );
 
     private final Validator validator;
@@ -50,9 +51,10 @@ public class AnalyticsProcessor {
                     "Tipo de evento desconocido: " + event.eventType()
             );
         }
-        if (!STATUSES.contains(event.status())) {
+        String requiredStatus = REQUIRED_STATUS_BY_EVENT_TYPE.get(event.eventType());
+        if (!requiredStatus.equals(event.status())) {
             throw new InvalidKafkaEventException(
-                    "Estado de solicitud desconocido: " + event.status()
+                    "Estado " + event.status() + " incompatible con " + event.eventType()
             );
         }
         if (event.fechaFin().isBefore(event.fechaInicio())) {

@@ -39,13 +39,14 @@ class KafkaAdminRealIntegrationTest {
         var service = new KafkaAdminService(admin, 5000);
         service.createTopic(new TopicCreateRequest(TOPIC, 1, 3, Map.of(
                 "retention.ms", "60000",
-                "cleanup.policy", "delete",
-                "min.insync.replicas", "2"
+                "cleanup.policy", "delete"
         )));
 
         var description = service.topic(TOPIC);
         assertThat(description).containsEntry("name", TOPIC);
         assertThat((Integer) description.get("partitionCount")).isEqualTo(1);
+        assertThat(((Map<?, ?>) description.get("config")).get("min.insync.replicas"))
+                .isEqualTo("2");
 
         service.deleteTopic(TOPIC);
     }

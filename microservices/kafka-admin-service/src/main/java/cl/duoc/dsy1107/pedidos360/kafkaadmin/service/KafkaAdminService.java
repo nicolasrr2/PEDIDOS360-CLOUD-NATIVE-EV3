@@ -52,6 +52,7 @@ public class KafkaAdminService {
     private static final Set<String> ALLOWED_TOPIC_CONFIG = Set.of(
             "retention.ms", "cleanup.policy", "min.insync.replicas"
     );
+    private static final int DEFAULT_MIN_ISR = 2;
 
     private final Admin admin;
     private final long timeoutMs;
@@ -150,6 +151,9 @@ public class KafkaAdminService {
     }
 
     public void createTopic(TopicCreateRequest request) {
+        if (request == null) {
+            throw new IllegalArgumentException("La solicitud de creación del topic es obligatoria");
+        }
         validateName(request.name());
         if (ESSENTIAL_TOPICS.contains(request.name())) {
             throw new ConflictException("No se permite recrear o reemplazar un topic esencial");
@@ -166,12 +170,14 @@ public class KafkaAdminService {
                 configs.put(entry.getKey(), entry.getValue());
             }
         }
-        if (configs.containsKey("min.insync.replicas")) {
-            int minIsr = Integer.parseInt(configs.get("min.insync.replicas"));
-            if (minIsr < 1 || minIsr > rf) {
-                throw new IllegalArgumentException("min ISR debe estar entre 1 y el factor de replicacion");
-            }
+        String configuredMinIsr = configs.get("min.insync.replicas");
+        int effectiveMinIsr = configuredMinIsr == null
+                ? Math.min(DEFAULT_MIN_ISR, rf)
+                : parseMinIsr(configuredMinIsr);
+        if (effectiveMinIsr < 1 || effectiveMinIsr > rf) {
+            throw new IllegalArgumentException("min ISR debe estar entre 1 y el factor de replicacion");
         }
+        configs.put("min.insync.replicas", Integer.toString(effectiveMinIsr));
         try {
             var existing = admin.listTopics().names().get(timeoutMs, TimeUnit.MILLISECONDS);
             if (existing.contains(request.name())) {
@@ -352,6 +358,7 @@ public class KafkaAdminService {
 
     public void alterOffsets(String groupId, OffsetRequest request) {
         validateGroupId(groupId);
+        validateOffsetRequest(request);
         if (!groupId.startsWith("ev3-admin-test-group-")) {
             throw new ForbiddenException("Solo se permiten modificar offsets de grupos temporales ev3-admin-test-group-*");
         }
@@ -359,6 +366,7 @@ public class KafkaAdminService {
         if (!description.members().isEmpty()) {
             throw new ConflictException("El grupo esta activo; detenga el consumidor antes de modificar offsets");
         }
+        validateOffsetPartitions(request.offsets());
         var offsets = new LinkedHashMap<TopicPartition, OffsetAndMetadata>();
         for (var topicEntry : request.offsets().entrySet()) {
             for (var partitionEntry : topicEntry.getValue().entrySet()) {
@@ -376,6 +384,74 @@ public class KafkaAdminService {
         } catch (InterruptedException ex) {
             Thread.currentThread().interrupt();
             throw unavailable(ex);
+        }
+    }
+
+    private void validateOffsetRequest(OffsetRequest request) {
+        if (request == null || request.offsets() == null || request.offsets().isEmpty()) {
+            throw new IllegalArgumentException("Debe proporcionar offsets no vacios");
+        }
+        for (var topicEntry : request.offsets().entrySet()) {
+            String topic = topicEntry.getKey();
+            if (topic == null || topic.isBlank()) {
+                throw new IllegalArgumentException("El nombre del topic es obligatorio");
+            }
+            validateName(topic);
+            var partitions = topicEntry.getValue();
+            if (partitions == null || partitions.isEmpty()) {
+                throw new IllegalArgumentException("Cada topic debe incluir al menos una particion");
+            }
+            for (var partitionEntry : partitions.entrySet()) {
+                if (partitionEntry.getKey() == null || partitionEntry.getKey() < 0) {
+                    throw new IllegalArgumentException("El indice de particion debe ser no negativo");
+                }
+                if (partitionEntry.getValue() == null || partitionEntry.getValue() < 0) {
+                    throw new IllegalArgumentException("El offset debe ser no negativo");
+                }
+            }
+        }
+    }
+
+    private void validateOffsetPartitions(Map<String, Map<Integer, Long>> requestedOffsets) {
+        try {
+            var existingTopics = admin.listTopics(new ListTopicsOptions().listInternal(true))
+                    .names().get(timeoutMs, TimeUnit.MILLISECONDS);
+            for (var topicEntry : requestedOffsets.entrySet()) {
+                if (!existingTopics.contains(topicEntry.getKey())) {
+                    throw new IllegalArgumentException("El topic " + topicEntry.getKey() + " no existe");
+                }
+            }
+            var descriptions = admin.describeTopics(requestedOffsets.keySet(),
+                            new DescribeTopicsOptions().timeoutMs((int) timeoutMs))
+                    .allTopicNames().get(timeoutMs, TimeUnit.MILLISECONDS);
+            for (var topicEntry : requestedOffsets.entrySet()) {
+                var description = descriptions.get(topicEntry.getKey());
+                if (description == null) {
+                    throw new IllegalArgumentException("El topic " + topicEntry.getKey() + " no existe");
+                }
+                int partitionCount = description.partitions().size();
+                for (Integer partition : topicEntry.getValue().keySet()) {
+                    if (partition >= partitionCount) {
+                        throw new IllegalArgumentException(
+                                "La particion " + partition + " no existe en el topic " + topicEntry.getKey());
+                    }
+                }
+            }
+        } catch (java.util.concurrent.TimeoutException ex) {
+            throw new AdminExceptions.TimeoutException("Kafka AdminClient excedio el timeout al validar particiones");
+        } catch (ExecutionException ex) {
+            throw unavailable(ex);
+        } catch (InterruptedException ex) {
+            Thread.currentThread().interrupt();
+            throw unavailable(ex);
+        }
+    }
+
+    private int parseMinIsr(String value) {
+        try {
+            return Integer.parseInt(value);
+        } catch (NumberFormatException ex) {
+            throw new IllegalArgumentException("min ISR debe ser un entero positivo", ex);
         }
     }
 

@@ -25,7 +25,8 @@ import org.springframework.kafka.listener.DeadLetterPublishingRecoverer;
 import org.springframework.kafka.listener.DefaultErrorHandler;
 import org.springframework.kafka.support.serializer.DelegatingByTypeSerializer;
 import org.springframework.kafka.support.serializer.JsonSerializer;
-import org.springframework.util.backoff.ExponentialBackOff;
+import org.springframework.util.backoff.BackOff;
+import org.springframework.util.backoff.BackOffExecution;
 
 @Configuration
 @EnableConfigurationProperties(KafkaMessagingProperties.class)
@@ -78,17 +79,6 @@ public class KafkaConfiguration {
                 );
         deadLetterRecoverer.setFailIfSendResultIsError(true);
 
-        ExponentialBackOff backOff = new ExponentialBackOff(
-                properties.retry().initialInterval().toMillis(),
-                properties.retry().multiplier()
-        );
-        backOff.setMaxInterval(properties.retry().maxInterval().toMillis());
-        backOff.setMaxElapsedTime(
-                properties.retry().initialInterval().toMillis()
-                        * (long) Math.pow(properties.retry().multiplier(),
-                        properties.retry().maxRetries())
-        );
-
         DefaultErrorHandler errorHandler = new DefaultErrorHandler(
                 (record, exception) -> {
                     Object value = record.value();
@@ -106,10 +96,40 @@ public class KafkaConfiguration {
                     );
                     deadLetterRecoverer.accept(record, exception);
                 },
-                backOff
+                retryBackOff(properties.retry())
         );
         errorHandler.addNotRetryableExceptions(InvalidKafkaEventException.class);
         return errorHandler;
+    }
+
+    static BackOff retryBackOff(KafkaMessagingProperties.Retry retry) {
+        long initialInterval = retry.initialInterval().toMillis();
+        long maxInterval = retry.maxInterval().toMillis();
+        int maxRetries = retry.maxRetries();
+        double multiplier = retry.multiplier();
+        if (initialInterval < 1 || maxInterval < initialInterval || maxRetries < 0
+                || !Double.isFinite(multiplier) || multiplier < 1.0) {
+            throw new IllegalArgumentException("La configuración de reintentos Kafka no es válida");
+        }
+
+        return () -> new BackOffExecution() {
+            private int retries;
+            private long nextInterval = initialInterval;
+
+            @Override
+            public long nextBackOff() {
+                if (retries >= maxRetries) {
+                    return STOP;
+                }
+                retries++;
+                long interval = nextInterval;
+                double scaledInterval = interval * multiplier;
+                nextInterval = scaledInterval >= maxInterval
+                        ? maxInterval
+                        : Math.max(interval, (long) scaledInterval);
+                return interval;
+            }
+        };
     }
 
 }
