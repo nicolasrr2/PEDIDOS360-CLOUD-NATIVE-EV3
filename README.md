@@ -305,10 +305,6 @@ Remove-Item -LiteralPath $zip -Force
 
 No imprimir ni registrar `zipUploadUrl`; es una URL temporal firmada. Confirmar el estado final del job con `aws amplify get-job`.
 
-### Costos, control y evidencias finales
-
-No hay alarmas AWS Budgets configuradas ni un destinatario autorizado para ellas. Cost Explorer reportó USD 0 para el 1 y 2 de diciembre, dato posiblemente retrasado y **no** equivalente al costo final. La estimación previa del stack completo es USD 4–5/24 h, USD 28–36/7 días y USD 120–155/30 días; no es una cotización. El uso de 30 días superaría el crédito de USD 50 informado. Revisar el costo real en Billing/Cost Explorer diariamente.
-
 Después de la demostración, reducir tareas ECS a cero y detener la EC2 de RabbitMQ; RDS puede detenerse temporalmente (AWS la reinicia tras el límite del servicio). ALB, VPC Link, almacenamiento, ECR y otros componentes aún pueden generar cargos. No asumir que End Lab detiene todos los recursos. Estas medidas se documentan como opciones y no se ejecutaron; no se ejecutó `destroy`.
 
 ### Procedimiento pendiente de validación funcional
@@ -342,6 +338,4 @@ Capturas para entregar, ocultando correo, identificadores personales, tokens y c
 | `.github/workflows/` | Workflows de compilación y despliegues manuales |
 | `README-EV3.md` | Diseño, comandos, evidencias y rúbrica de los componentes Kafka EV3 |
 
-## Entrega y documentación
 
-La consolidación de documentación deja dos guías: este README del sistema completo y [README-EV3.md](README-EV3.md) para Kafka EV3. Los reportes históricos se respaldaron fuera del repositorio antes de retirar documentos redundantes. No se incluyen credenciales, tokens, `.env` ni Terraform state.
